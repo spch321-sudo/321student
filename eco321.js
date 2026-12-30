@@ -1,5 +1,5 @@
 /* =====================================================================
- * 321 App 生態系（ECO321）v1 · ES5 · eco1230b
+ * 321 App 生態系（ECO321）v1 · ES5 · eco1230g
  * 讓每個 321 App 都認得彼此：
  *   ECO321.open()                 打開「更多 321 App」面板（依類別列出全部 App，點一下就過去）
  *   ECO321.related(book, ch, cb)  這一章還有甚麼可以看：cb([{name, desc, url, icon}])
@@ -7,6 +7,7 @@
  *   ECO321.arrive(fn)             別的 App 用「#ch=3」連過來時，呼叫 fn(3)（講義用）
  *   ECO321.chapterUrl(book, ch)   互動聖經某一章的網址
  *   <script src="eco321.js" data-auto>  不必改 App 的程式：自動在設定頁「檢查更新」按鈕下面放一顆「🧩 更多 321 App」
+ *   <script src="eco321.js" data-auto="foot">  沒有「檢查更新」的 App：在頁面最底下放「🔄 檢查更新」與「🧩 更多 321 App」兩顆小按鈕
  * 總表只有一份：bible/apps321.json（新增 App 改那一份就好）；本檔可以原樣複製到任何 App。
  * 壞了不影響宿主：全部包在 try 裡，總表抓不到就用上次存的那一份。
  * ===================================================================== */
@@ -14,7 +15,7 @@
   'use strict';
   if (window.ECO321) return;
   var LS = 'eco321.reg.v1', REG = null, loading = null, autoLang = '';
-  var AUTO = false; try { AUTO = !!(document.currentScript && document.currentScript.hasAttribute('data-auto')); } catch (e) { }
+  var AUTO = false, FOOT = false; try { AUTO = !!(document.currentScript && document.currentScript.hasAttribute('data-auto')); FOOT = AUTO && document.currentScript.getAttribute('data-auto') === 'foot'; } catch (e) { }
   function root() {
     if (window.ECO321_BASE) return window.ECO321_BASE;                       /* 測試或特殊網域可自訂 */
     if (/github\.io$/.test(location.hostname)) return '/';
@@ -171,7 +172,84 @@
     try { new MutationObserver(kick).observe(document.body, { childList: true, subtree: true }); } catch (e) { }
     window.addEventListener('hashchange', kick); document.addEventListener('click', kick, true); kick();
   }
+  /* ---------- 檢查更新（給本來沒有這顆按鈕的 App）----------
+     請 Service Worker 重新比對 sw.js；有新版就等它裝好、請它接手、重新整理。
+     每個 App 的 sw.js 寫法不同：有的自己接手，有的要收到訊息才接手，所以兩種訊息都送；8 秒內沒接手就請使用者關掉重開。
+     沒有 Service Worker 的 App：直接向網路重抓這一頁再重新整理。 */
+  var updBusy = false;
+  function checkUpdate(say) {
+    say = say || function () { };
+    if (updBusy) return; updBusy = true;
+    var end = function (t) { updBusy = false; say(t); }, reloaded = false;
+    var reload = function () { if (reloaded) return; reloaded = true; say(T('正在換成新版…', '正在换成新版…', 'Updating…')); setTimeout(function () { location.reload(); }, 400); };
+    say(T('檢查中…', '检查中…', 'Checking…'));
+    try {
+      if (!('serviceWorker' in navigator)) throw 0;
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (!reg) { return fresh(); }
+        var found = false;
+        var take = function (w) {
+          if (!w || found) return; found = true;
+          say(T('找到新版本，下載中…', '找到新版本，下载中…', 'New version found, downloading…'));
+          try { navigator.serviceWorker.addEventListener('controllerchange', reload); } catch (e) { }
+          var ready = function () {
+            try { w.postMessage('skip'); w.postMessage({ type: 'SKIP_WAITING' }); } catch (e) { }
+            setTimeout(function () { if (!reloaded) { if (w.state === 'activated') reload(); else end(T('新版已下載。請把 App 整個關掉再重開一次。', '新版已下载。请把 App 整个关掉再重开一次。', 'The new version is downloaded. Please close the app completely and open it again.')); } }, 8000);
+          };
+          if (w.state === 'installed' || w.state === 'activating' || w.state === 'activated') ready();
+          else w.addEventListener('statechange', function () { if (w.state === 'installed') ready(); else if (w.state === 'activated') reload(); else if (w.state === 'redundant' && !reloaded) end(T('更新沒有成功，請稍後再試。', '更新没有成功，请稍后再试。', 'The update did not finish. Please try again later.')); });
+        };
+        if (reg.waiting) return take(reg.waiting);
+        if (reg.installing) return take(reg.installing);
+        reg.addEventListener('updatefound', function () { take(reg.installing); });
+        reg.update().then(function () {
+          setTimeout(function () { if (!found) { if (reg.installing || reg.waiting) take(reg.installing || reg.waiting); else end(T('目前已是最新版本。', '目前已是最新版本。', 'You already have the latest version.')); } }, 1200);
+        }, function () { if (!found) end(T('連不上網路，請稍後再試。', '连不上网络，请稍后再试。', 'Could not connect. Please try again later.')); });
+      }, function () { fresh(); });
+    } catch (e) { fresh(); }
+    function fresh() {
+      try {
+        fetch(location.pathname + location.search, { cache: 'reload' }).then(function (r) { if (!r.ok) throw 0; reload(); }, function () { end(T('連不上網路，請稍後再試。', '连不上网络，请稍后再试。', 'Could not connect. Please try again later.')); })['catch'](function () { end(T('連不上網路，請稍後再試。', '连不上网络，请稍后再试。', 'Could not connect. Please try again later.')); });
+      } catch (e) { reload(); }
+    }
+  }
+  /* 頁尾入口（data-auto="foot"）：頁面最底下一行小連結，捲到底才看得到，不擋內容 */
+  function footEntry() {
+    var put = function () {
+      try {
+        if (document.querySelector('.eco-foot')) return;
+        var w = document.createElement('div'); w.className = 'eco-foot';
+        w.style.cssText = 'clear:both;text-align:center;padding:22px 12px calc(104px + env(safe-area-inset-bottom));font-size:15.5px;line-height:1.5';
+        var n = document.createElement('button'); n.type = 'button';
+        n.style.cssText = 'font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.5);border-radius:999px;padding:9px 18px;opacity:.85';
+        n.textContent = '🧩 ' + T('更多 321 App', '更多 321 App', 'More 321 apps');
+        n.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); n.textContent = '🧩 ' + T('更多 321 App', '更多 321 App', 'More 321 apps'); open(); });
+        var u = document.createElement('button'); u.type = 'button'; u.style.cssText = n.style.cssText + ';margin:0 5px 8px';
+        n.style.cssText += ';margin:0 5px 8px';
+        u.textContent = '🔄 ' + T('檢查更新', '检查更新', 'Check for updates');
+        var msg = document.createElement('div'); msg.className = 'eco-upd-msg'; msg.setAttribute('aria-live', 'polite'); msg.style.cssText = 'min-height:1.5em;font-size:14.5px;opacity:.85;padding:2px 6px';
+        u.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); checkUpdate(function (t) { msg.textContent = t; }); });
+        w.appendChild(u); w.appendChild(n); w.appendChild(msg); document.body.appendChild(w);
+      } catch (e) { }
+    };
+    put(); try { new MutationObserver(function () { if (!document.querySelector('.eco-foot')) put(); }).observe(document.body, { childList: true }); } catch (e) { }
+  }
   function chapterUrl(book, ch) { return root() + 'bible/#/read/' + book + '/' + ch; }
-  window.ECO321 = { open: open, close: close, related: related, relatedHtml: relatedHtml, arrive: arrive, chapterUrl: chapterUrl, load: load, autoEntry: autoEntry, version: 'eco1230b' };
-  if (AUTO) { if (document.body) autoEntry(); else document.addEventListener('DOMContentLoaded', autoEntry); }
+  window.ECO321 = { open: open, close: close, related: related, relatedHtml: relatedHtml, arrive: arrive, chapterUrl: chapterUrl, load: load, autoEntry: autoEntry, footEntry: footEntry, checkUpdate: checkUpdate, hubHome: hubHome, version: 'eco1230g' };
+  /* ---------- 總入口（第二階段試作）----------
+     從總入口 App 進來時（總入口在 sessionStorage 放 hub321=1 與 hub321.url），畫面左下角放一顆「⌂」回入口。
+     不是從總入口進來的（各自加到主畫面的 App、一般瀏覽器）完全不受影響；被嵌在別的頁面裡（iframe）時也不顯示。 */
+  function hubUrl() { try { if (window.top !== window.self) return ''; if (sessionStorage.getItem('hub321') !== '1') return ''; var u = sessionStorage.getItem('hub321.url') || ''; return (/^\/[^\/]/.test(u) && location.pathname.indexOf(u.replace(/[^\/]*$/, '')) !== 0) ? u : ''; } catch (e) { return ''; } }
+  function hubHome() {
+    try {
+      var u = hubUrl(); if (!u || document.getElementById('eco-hub')) return;
+      var a = document.createElement('a'); a.id = 'eco-hub'; a.href = u; a.setAttribute('aria-label', T('回到 321 總入口', '回到 321 总入口', 'Back to 321 home'));
+      a.textContent = '⌂';
+      a.style.cssText = 'position:fixed;left:0;bottom:calc(132px + env(safe-area-inset-bottom));z-index:99980;width:30px;height:44px;display:flex;align-items:center;justify-content:center;font:700 20px/1 -apple-system,sans-serif;color:#fff;background:rgba(31,58,110,.6);border-radius:0 12px 12px 0;text-decoration:none;box-shadow:0 2px 8px rgba(0,0,0,.25);-webkit-tap-highlight-color:transparent';
+      document.body.appendChild(a);
+    } catch (e) { }
+  }
+  if (document.body) hubHome(); else document.addEventListener('DOMContentLoaded', hubHome);
+  try { window.addEventListener('pageshow', hubHome); } catch (e) { }
+  if (AUTO) { var go0 = FOOT ? footEntry : autoEntry; if (document.body) go0(); else document.addEventListener('DOMContentLoaded', go0); }
 })();
